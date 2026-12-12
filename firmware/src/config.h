@@ -60,6 +60,19 @@
 #define FLASH_LEDC_BITS   8
 
 // ---------------- Wi-Fi ----------------
+// Сеть по умолчанию — в src/secrets.h (его нет в git; образец — src/secrets.example.h).
+// Берётся, только пока на плате не сохранена своя сеть: первый запуск, после сброса настроек
+// или после `pio run -t erase`. Сеть, сохранённая в веб-интерфейсе, важнее.
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifndef DEFAULT_WIFI_SSID
+#define DEFAULT_WIFI_SSID  ""   // пусто — первый запуск в своей точке доступа
+#endif
+#ifndef DEFAULT_WIFI_PASS
+#define DEFAULT_WIFI_PASS  ""
+#endif
+
 #define WIFI_FALLBACK_MS   20000  // сколько ждать роутер, прежде чем включить свою точку доступа
 #define WIFI_ATTEMPT_MS    15000  // интервал попыток, пока точка выключена
 #define WIFI_RETRY_AP_MS   30000  // интервал попыток при включённой точке (и без клиентов на ней)
