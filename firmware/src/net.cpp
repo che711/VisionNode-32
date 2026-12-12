@@ -49,8 +49,8 @@ static void loadStr(Preferences& p, const char* key, char* out, size_t len, cons
 static void loadConfig() {
   Preferences p;
   p.begin("net", true);
-  loadStr(p, "ssid", s_cfg.ssid, sizeof s_cfg.ssid, "");
-  loadStr(p, "pass", s_cfg.pass, sizeof s_cfg.pass, "");
+  loadStr(p, "ssid", s_cfg.ssid, sizeof s_cfg.ssid, DEFAULT_WIFI_SSID);
+  loadStr(p, "pass", s_cfg.pass, sizeof s_cfg.pass, DEFAULT_WIFI_PASS);
   loadStr(p, "host", s_cfg.host, sizeof s_cfg.host, DEFAULT_HOSTNAME);
   loadStr(p, "appass", s_cfg.apPass, sizeof s_cfg.apPass, DEFAULT_AP_PASS);
   loadStr(p, "tz", s_cfg.tz, sizeof s_cfg.tz, DEFAULT_TZ);
