@@ -1,2 +1,9 @@
+# PlatformIO / редактор
 .pio/
 .vscode/
+
+# Прошивка: генерируется из firmware/web/index.html при каждой сборке
+firmware/src/web_index.h
+
+# Python
+__pycache__/
