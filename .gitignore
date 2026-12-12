@@ -7,3 +7,6 @@ firmware/src/web_index.h
 
 # Python
 __pycache__/
+
+# Локальный архив старых версий корпуса — не публикуется
+hardware/case/v4/
