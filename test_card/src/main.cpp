@@ -1,13 +1,25 @@
 // test_card: проверка связки ESP32-S3 + 3.5" ILI9488 (SPI) + XPT2046 + microSD.
 // Меню из шести плиток: цвета, рисование, SD-карта, сведения, скорость, калибровка.
+// Если есть src/secrets.h — Wi-Fi и прошивка по воздуху (ArduinoOTA, tcard.local).
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <SD.h>
 #include <SPI.h>
 #include <Preferences.h>
+#include <WiFi.h>
 #include <stdarg.h>
 
 #include "lgfx_setup.h"
 #include "pins.h"
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+#ifdef WIFI_SSID
+#define HAVE_WIFI 1
+#else
+#define HAVE_WIFI 0
+#endif
 
 static LGFX lcd;
 static SPIClass sdSPI(HSPI);  // на S3 это SPI3: дисплей и тач на SPI2
@@ -17,9 +29,94 @@ static const int HDR_H = 40;
 static const uint16_t HDR_BG = 0x2129;   // тёмно-синий
 static const uint16_t BTN_GREY = 0x4208;
 
+// ---------------- Wi-Fi и OTA ----------------
+
+static bool otaReady = false;
+
+static void otaScreen(const char* line1, const char* line2, uint16_t color) {
+  const int W = lcd.width(), H = lcd.height();
+  lcd.fillRect(0, H / 2 - 60, W, 50, TFT_BLACK);
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.setTextDatum(textdatum_t::middle_center);
+  lcd.setTextColor(color);
+  lcd.drawString(line1, W / 2, H / 2 - 45);
+  lcd.setFont(&fonts::FreeSans9pt7b);
+  lcd.drawString(line2, W / 2, H / 2 - 20);
+}
+
+static void netBegin() {
+#if HAVE_WIFI
+  WiFi.setHostname(OTA_HOSTNAME);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.printf("Wi-Fi: connecting to \"%s\"\n", WIFI_SSID);
+
+  ArduinoOTA.setHostname(OTA_HOSTNAME);
+  if (strlen(OTA_PASSWORD)) ArduinoOTA.setPassword(OTA_PASSWORD);
+  // Обновление идёт целиком внутри ArduinoOTA.handle() в главном цикле, так что рисовать здесь безопасно.
+  ArduinoOTA.onStart([]() {
+    Serial.println("OTA: start");
+    lcd.fillScreen(TFT_BLACK);
+    otaScreen("OTA update", "do not power off", TFT_WHITE);
+    lcd.drawRect(39, lcd.height() / 2 + 9, lcd.width() - 78, 32, TFT_WHITE);
+  });
+  ArduinoOTA.onProgress([](unsigned done, unsigned total) {
+    static int last = -1;
+    int pct = total ? done * 100ULL / total : 0;
+    if (pct == last) return;
+    last = pct;
+    const int w = lcd.width() - 82;
+    lcd.fillRect(41, lcd.height() / 2 + 11, w * pct / 100, 28, TFT_GREEN);
+    char buf[8];
+    snprintf(buf, sizeof buf, "%d%%", pct);
+    lcd.setFont(&fonts::FreeSansBold9pt7b);
+    lcd.setTextDatum(textdatum_t::top_center);
+    lcd.setTextColor(TFT_WHITE, TFT_BLACK);
+    lcd.drawString(buf, lcd.width() / 2, lcd.height() / 2 + 50);
+    if (pct % 10 == 0) Serial.printf("OTA: %d%%\n", pct);
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("OTA: done, rebooting");
+    otaScreen("Done", "rebooting...", TFT_GREEN);
+  });
+  ArduinoOTA.onError([](ota_error_t err) {
+    static const char* names[] = {"auth failed", "begin failed", "connect failed", "receive failed", "end failed"};
+    const char* why = err <= OTA_END_ERROR ? names[err] : "unknown";
+    Serial.printf("OTA: error %u (%s)\n", err, why);
+    otaScreen("OTA error", why, TFT_RED);
+    delay(3000);
+    ESP.restart();  // экран, на котором шло обновление, уже затёрт
+  });
+#endif
+}
+
+// Вызывается из опроса тача, то есть из цикла любого экрана.
+static void netService() {
+#if HAVE_WIFI
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!otaReady) {
+    ArduinoOTA.begin();
+    otaReady = true;
+    Serial.printf("Wi-Fi: %s, OTA: %s.local\n", WiFi.localIP().toString().c_str(), OTA_HOSTNAME);
+  }
+  ArduinoOTA.handle();
+#endif
+}
+
+// Короткая строка состояния сети для шапки и экрана Info.
+static String netStatus() {
+#if HAVE_WIFI
+  if (WiFi.status() == WL_CONNECTED) return WiFi.localIP().toString();
+  return "Wi-Fi: connecting...";
+#else
+  return "Wi-Fi off (no secrets.h)";
+#endif
+}
+
 // ---------------- тачскрин ----------------
 
 static bool touchNow(int& x, int& y) {
+  netService();
   lgfx::touch_point_t tp;
   if (lcd.getTouch(&tp)) {
     x = tp.x;
@@ -400,6 +497,15 @@ static void screenInfo() {
         logf(TFT_CYAN, "Touch: none (press anywhere below)        ");
       if (PIN_TOUCH_IRQ >= 0)
         logf(TFT_CYAN, "T_IRQ level: %d (0 = pressed)", digitalRead(PIN_TOUCH_IRQ));
+#if HAVE_WIFI
+      if (WiFi.status() == WL_CONNECTED)
+        logf(TFT_GREEN, "Wi-Fi \"%s\": %s, %d dBm, OTA %s.local      ", WIFI_SSID,
+             WiFi.localIP().toString().c_str(), WiFi.RSSI(), OTA_HOSTNAME);
+      else
+        logf(TFT_ORANGE, "Wi-Fi \"%s\": connecting...                    ", WIFI_SSID);
+#else
+      logf(TFT_DARKGREY, "Wi-Fi off: copy secrets.example.h to secrets.h");
+#endif
       if (t) lcd.fillCircle(x, y, 2, TFT_MAGENTA);
     }
     delay(20);
@@ -480,13 +586,19 @@ static void menu() {
                 int16_t(th), labels[i], colors[i]};
 
   header("Test card");
-  lcd.setFont(&fonts::Font2);
-  lcd.setTextDatum(textdatum_t::middle_right);
-  lcd.setTextColor(TFT_LIGHTGREY);
-  lcd.drawString("ILI9488 + XPT2046 + SD", W - 10, HDR_H / 2);
   for (auto& b : tiles) drawButton(b);
 
+  String shown;
   for (;;) {
+    String st = netStatus();
+    if (st != shown) {  // адрес появится в шапке, когда Wi-Fi подключится
+      shown = st;
+      lcd.fillRect(W / 2, 0, W / 2, HDR_H, HDR_BG);
+      lcd.setFont(&fonts::Font2);
+      lcd.setTextDatum(textdatum_t::middle_right);
+      lcd.setTextColor(TFT_LIGHTGREY);
+      lcd.drawString(st, W - 10, HDR_H / 2);
+    }
     int x, y;
     if (!tap(x, y)) {
       delay(10);
@@ -516,6 +628,7 @@ void setup() {
   Serial.println("\n[test_card] ESP32-S3 + ILI9488 + XPT2046 + SD");
 
   prefs.begin("tcard", false);
+  netBegin();  // подключение идёт в фоне, OTA включится само
   lcd.init();
   lcd.setRotation(LCD_ROTATION);
   lcd.setBrightness(LCD_BRIGHTNESS);

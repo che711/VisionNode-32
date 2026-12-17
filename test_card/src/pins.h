@@ -65,6 +65,9 @@
 #ifndef LCD_BRIGHTNESS
 #define LCD_BRIGHTNESS 200      // 0–255
 #endif
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME  "tcard"   // адрес tcard.local; сеть — в src/secrets.h
+#endif
 #ifndef SD_SPI_FREQ
 #define SD_SPI_FREQ   20000000
 #endif
