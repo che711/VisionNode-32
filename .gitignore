@@ -7,6 +7,7 @@ firmware/src/web_index.h
 
 # Прошивка: своя сеть Wi-Fi по умолчанию (образец — firmware/src/secrets.example.h)
 firmware/src/secrets.h
+test_card/src/secrets.h
 
 # Python
 __pycache__/
