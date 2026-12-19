@@ -29,6 +29,10 @@ static bool s_mdnsOn = false;
 static bool s_ntpOn = false;
 static uint32_t s_attemptAt = 0;   // последняя попытка подключения
 static uint32_t s_lostAt = 0;      // с какого момента нет связи с роутером
+static uint8_t s_fails = 0;        // попыток подряд без успеха — для паузы между ними
+// Пишутся из задачи событий Wi-Fi, читаются в netLoop.
+static volatile bool s_failed = false;     // попытка закончилась отказом роутера
+static volatile uint32_t s_failedAt = 0;
 static uint32_t s_staUpAt = 0;
 static uint32_t s_blinkAt = 0;
 static bool s_blink = false;
@@ -114,12 +118,43 @@ static void stopAp() {
 
 static void beginSta() {
   s_attemptAt = millis();
+  s_failed = false;
+  if (s_fails < 255) ++s_fails;
   WiFi.begin(s_cfg.ssid, s_cfg.pass[0] ? s_cfg.pass : nullptr);
 }
 
+// Пауза перед следующей попыткой после отказа: 2, 4, 8 с… до потолка.
+static uint32_t retryDelay() {
+  uint32_t cap = s_apOn ? WIFI_RETRY_AP_MS : WIFI_ATTEMPT_MS;
+  uint32_t d = 1000u << (s_fails < 5 ? s_fails : 5);
+  return d < cap ? d : cap;
+}
+
+static void onWifiEvent(arduino_event_id_t ev, arduino_event_info_t info) {
+  switch (ev) {
+    case ARDUINO_EVENT_WIFI_STA_CONNECTED:
+      Serial.printf("[net] %lu мс: связь с роутером, канал %u, жду IP\n", millis(),
+                    info.wifi_sta_connected.channel);
+      break;
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED: {
+      uint8_t r = info.wifi_sta_disconnected.reason;
+      Serial.printf("[net] %lu мс: отказ, причина %u (%s)\n", millis(), r,
+                    WiFi.disconnectReasonName((wifi_err_reason_t)r));
+      // ASSOC_LEAVE — отключились сами (WiFi.disconnect), это не отказ роутера.
+      if (r != WIFI_REASON_ASSOC_LEAVE) {
+        s_failedAt = millis();
+        s_failed = true;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 static void onStaUp() {
-  Serial.printf("[net] %s, http://%s/ (http://%s.local/)\n", s_cfg.ssid,
-                WiFi.localIP().toString().c_str(), s_cfg.host);
+  Serial.printf("[net] %lu мс: %s, http://%s/ (http://%s.local/), RSSI %d\n", millis(), s_cfg.ssid,
+                WiFi.localIP().toString().c_str(), s_cfg.host, WiFi.RSSI());
   startMdns();
   if (!s_ntpOn) {
     configTzTime(s_cfg.tz, NTP_SERVER_1, NTP_SERVER_2);
@@ -139,13 +174,18 @@ void netInit(bool recovery) {
 
   WiFi.persistent(false);  // свои настройки храним сами, в NVS прошивки
   WiFi.setHostname(s_cfg.host);
+  WiFi.onEvent(onWifiEvent);
 
-  s_staEnabled = !recovery && s_cfg.ssid[0];
-  if (!s_staEnabled) {
-    startAp();
-  } else {
+  // В режиме восстановления роутер тоже ищем: камеру, которую несколько раз подряд
+  // передёрнули по питанию, иначе было не найти в домашней сети до следующей перезагрузки.
+  s_staEnabled = s_cfg.ssid[0] != 0;
+  if (s_staEnabled) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(false);  // повторы делает netLoop, чтобы не мешать точке доступа
+  }
+  if (recovery || !s_staEnabled) startAp();
+  if (s_staEnabled) {
+    Serial.printf("[net] %lu мс: подключаюсь к %s\n", millis(), s_cfg.ssid);
     beginSta();
   }
   WiFi.setSleep(false);  // без энергосбережения поток идёт ровнее
@@ -175,6 +215,7 @@ void netLoop() {
   if (up && !s_staUp) {
     s_staUp = true;
     s_staUpAt = now;
+    s_fails = 0;
     onStaUp();
   } else if (!up && s_staUp) {
     s_staUp = false;
@@ -193,8 +234,19 @@ void netLoop() {
   // Попытка подключения перебирает каналы и рвёт связь клиентам точки доступа,
   // поэтому, пока на точке кто-то есть, роутер не ищем.
   bool apBusy = s_apOn && WiFi.softAPgetStationNum() > 0;
-  uint32_t period = s_apOn ? WIFI_RETRY_AP_MS : WIFI_ATTEMPT_MS;
-  if (!apBusy && now - s_attemptAt > period) beginSta();
+  if (apBusy) return;
+
+  if (s_failed) {
+    // Роутер отказал — повторяем скоро, а не через полный период.
+    if (now - s_failedAt > retryDelay()) beginSta();
+  } else if (now - s_attemptAt > WIFI_CONNECT_TIMEOUT_MS) {
+    // Попытка не закончилась ни IP, ни отказом (связь есть, а DHCP молчит) —
+    // рвём её и начинаем заново. Раньше здесь WiFi.begin звался поверх идущей попытки.
+    Serial.printf("[net] %lu мс: за %u с нет IP, переподключаюсь\n", now,
+                  (unsigned)(WIFI_CONNECT_TIMEOUT_MS / 1000));
+    WiFi.disconnect(false);
+    beginSta();
+  }
 }
 
 bool netApActive() { return s_apOn; }
